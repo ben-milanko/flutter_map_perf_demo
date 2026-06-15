@@ -1,0 +1,23 @@
+name: flutter_map_perf_demo
+description: "Minimum reproducible benchmark app proving real-world perf gains of flutter_map PRs #2211/#2212/#2213"
+publish_to: "none"
+version: 1.0.0
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_map:
+    path: ../flutter_map
+  latlong2: ">=0.9.1 <0.11.0"
+
+dev_dependencies:
+  flutter_lints: ">=5.0.0 <7.0.0"
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

@@ -14,6 +14,28 @@ The geometry (seeds, counts, spreads, zooms) is identical to
 `flutter_map/benchmark/feature_layer_benchmark_test.dart`, so the numbers line
 up with the PR descriptions — but here they come from a **real running app**.
 
+## Before / after videos
+
+Each clip records the un-optimised and optimised layer **separately** (so each
+runs at its own real frame rate), then stitches them side-by-side. The overlay
+shows the live per-frame build time and FPS. Captured in profile mode on an
+M1 Pro (120 Hz). Click a poster to play the `.mp4`.
+
+### PR #2211 — polygons with holes (alt renderer)
+[![polygons before/after](media/polygons_poster.png)](media/polygons_before_after.mp4)
+**19.8 ms → 8.2 ms** build · **38 → 99 fps**
+
+### PR #2213 — markers (mostly culled)
+[![markers before/after](media/markers_poster.png)](media/markers_before_after.mp4)
+**22.5 ms → 15.9 ms** build · **36 → 56 fps**
+
+### PR #2212 — polylines (all visible)
+[![polylines before/after](media/polylines_poster.png)](media/polylines_before_after.mp4)
+**9.7 ms → 8.7 ms** build · 7 → 7 fps — this scene is GPU/raster-bound, so the
+optimisation shows as a smaller **build time**, not higher FPS (see notes).
+
+> Regenerate with `./batch_record.sh` (needs Screen Recording permission).
+
 ## Why this is a fair "real world" test
 
 * **Profile mode.** Run in `--profile`, so you measure AOT-compiled code, the
@@ -63,6 +85,38 @@ flutter run -d macos --profile \
 
 `--dart-define` knobs: `MODE` (`interactive`|`auto`), `SCENARIO`
 (`all`|`markers`|`polylines`|`polygons`), `LABEL`, `WARMUP_MS`, `MEASURE_MS`.
+
+## Baseline + PR in ONE binary (`lib/compare.dart`)
+
+`flutter run` links one library version, so the table above is produced by
+swapping branches in a sibling `flutter_map` checkout. To compare **without**
+any of that, the repo also vendors two *renamed* copies of flutter_map under
+`packages/` — `flutter_map_baseline` (commit `f614459`) and `flutter_map_pr`
+(baseline + all three PRs) — so a single binary can link both at once:
+
+```bash
+# self-contained — no sibling checkout needed:
+flutter run -d macos --profile -t lib/compare.dart
+```
+
+Interactive buttons flip between **Both / Baseline only / PR only** instantly,
+on identical data, with no rebuild. For clean per-side numbers, `MODE=auto`
+measures a baseline-only window then a PR-only window (one variant on screen at
+a time), interleaved across rounds:
+
+```bash
+flutter run -d macos --profile -t lib/compare.dart \
+  --dart-define=MODE=auto --dart-define=SCENARIO=polygons --dart-define=PG_ALT=true
+```
+
+This cross-validates the branch-switching numbers (polygons: baseline ≈10.6 ms →
+PR ≈4.5 ms, matching §Results).
+
+> **Honest limitation.** One Flutter app = one UI thread = one frame, so when
+> both panels are visible they *share* the frame budget — you can't see one
+> smooth and one janky simultaneously. The before/after videos work around this
+> by recording each side separately. The `compare` app vendors copies generated
+> by `make_packages.sh`; re-run it to refresh them from new commits.
 
 ## Reproduce the before/after table
 

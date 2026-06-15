@@ -12,6 +12,12 @@ dependencies:
     sdk: flutter
   flutter_map:
     path: ../flutter_map
+  # Vendored, renamed copies of flutter_map so a single binary can link BOTH
+  # the pre-PR baseline and the optimised version at once (see lib/compare.dart).
+  flutter_map_baseline:
+    path: packages/flutter_map_baseline
+  flutter_map_pr:
+    path: packages/flutter_map_pr
   latlong2: ">=0.9.1 <0.11.0"
 
 dev_dependencies:

@@ -133,6 +133,20 @@ packages:
       relative: true
     source: path
     version: "8.3.0"
+  flutter_map_baseline:
+    dependency: "direct main"
+    description:
+      path: "packages/flutter_map_baseline"
+      relative: true
+    source: path
+    version: "8.3.0"
+  flutter_map_pr:
+    dependency: "direct main"
+    description:
+      path: "packages/flutter_map_pr"
+      relative: true
+    source: path
+    version: "8.3.0"
   flutter_test:
     dependency: "direct dev"
     description: flutter

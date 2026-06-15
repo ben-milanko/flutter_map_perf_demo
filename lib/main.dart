@@ -247,6 +247,18 @@ class _BenchHomeState extends State<_BenchHome>
   bool _collecting = false;
   final _buildUs = <int>[];
   final _rasterUs = <int>[];
+  // Most recent frame timing, kept regardless of measurement state so the live
+  // HUD always has something to show (incl. in the side-by-side gallery).
+  int _lastBuildUs = 0;
+  int _lastRasterUs = 0;
+
+  // ---- side-by-side gallery ----
+  // All scenarios rendered at once for visual comparison. Built lazily (the
+  // layers are heavy) and kept as stable instances so each layer's caches
+  // survive camera moves, exactly as in single-scenario mode.
+  bool _grid = _mode == 'gallery';
+  List<MapController>? _gridControllers;
+  List<Widget>? _gridPanels;
 
   // ---- phase state ----
   // The map controller is only wired up after the first frame builds, so we
@@ -262,11 +274,12 @@ class _BenchHomeState extends State<_BenchHome>
   void initState() {
     super.initState();
     _mapWidget = _composeMap(_scenarios[_scenarioIndex]);
+    if (_grid) _ensureGrid();
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
     _ticker = createTicker(_onTick)..start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ready = true;
-      _resetCameraForScenario();
+      _resetCameras();
       _phaseStart = _lastElapsed;
     });
     if (_mode == 'auto') {
@@ -286,8 +299,8 @@ class _BenchHomeState extends State<_BenchHome>
 
   Scenario get _scenario => _scenarios[_scenarioIndex];
 
-  Widget _composeMap(Scenario s) => FlutterMap(
-        mapController: _mapController,
+  Widget _composeMap(Scenario s, [MapController? controller]) => FlutterMap(
+        mapController: controller ?? _mapController,
         options: MapOptions(
           initialCenter: _center,
           initialZoom: s.zoom,
@@ -298,15 +311,38 @@ class _BenchHomeState extends State<_BenchHome>
         children: [s.buildLayer()],
       );
 
-  void _resetCameraForScenario() {
-    _mapController.move(_center, _scenario.zoom);
+  void _ensureGrid() {
+    if (_gridPanels != null) return;
+    _gridControllers = [for (final _ in _scenarios) MapController()];
+    _gridPanels = [
+      for (var i = 0; i < _scenarios.length; i++)
+        _composeMap(_scenarios[i], _gridControllers![i]),
+    ];
   }
 
+  void _resetCameras() {
+    if (_grid) {
+      for (var i = 0; i < _scenarios.length; i++) {
+        _gridControllers![i].move(_center, _scenarios[i].zoom);
+      }
+    } else {
+      _mapController.move(_center, _scenario.zoom);
+    }
+  }
+
+  LatLng _panTarget(Scenario s, double t) => LatLng(
+        _center.latitude + s.panRadiusDeg * math.sin(t * 1.7),
+        _center.longitude + s.panRadiusDeg * math.cos(t * 1.3) + 1e-7 * t,
+      );
+
   void _onTimings(List<FrameTiming> timings) {
-    if (!_collecting) return;
     for (final t in timings) {
-      _buildUs.add(t.buildDuration.inMicroseconds);
-      _rasterUs.add(t.rasterDuration.inMicroseconds);
+      _lastBuildUs = t.buildDuration.inMicroseconds;
+      _lastRasterUs = t.rasterDuration.inMicroseconds;
+      if (_collecting) {
+        _buildUs.add(t.buildDuration.inMicroseconds);
+        _rasterUs.add(t.rasterDuration.inMicroseconds);
+      }
     }
   }
 
@@ -316,13 +352,22 @@ class _BenchHomeState extends State<_BenchHome>
       _publishHud('starting');
       return;
     }
+    final t = elapsed.inMicroseconds / 1e6;
+
+    // Side-by-side gallery: pan every scenario at once; no measurement phases
+    // (the engine timing is whole-frame, so it can't be split per panel).
+    if (_grid) {
+      for (var i = 0; i < _scenarios.length; i++) {
+        final s = _scenarios[i];
+        _gridControllers![i].move(_panTarget(s, t), s.zoom);
+      }
+      _publishHud('gallery');
+      return;
+    }
+
     // Smooth circular pan that never repeats the exact previous camera, so the
     // map can't short-circuit a frame as "unchanged".
-    final t = elapsed.inMicroseconds / 1e6;
-    final r = _scenario.panRadiusDeg;
-    final lat = _center.latitude + r * math.sin(t * 1.7);
-    final lng = _center.longitude + r * math.cos(t * 1.3) + 1e-7 * t;
-    _mapController.move(LatLng(lat, lng), _scenario.zoom);
+    _mapController.move(_panTarget(_scenario, t), _scenario.zoom);
 
     if (!_running) {
       _publishHud('idle');
@@ -351,14 +396,16 @@ class _BenchHomeState extends State<_BenchHome>
   }
 
   void _publishHud(String phase) {
-    // Cheap rolling readout from the most recent samples; does not rebuild the
+    // Cheap rolling readout from the most recent frame; does not rebuild the
     // map (only the HUD's ValueListenableBuilder reacts).
-    final b = _buildUs.isEmpty ? 0.0 : _buildUs.last / 1000;
-    final raster = _rasterUs.isEmpty ? 0.0 : _rasterUs.last / 1000;
-    final last = _buildUs.isEmpty ? 0 : _buildUs.last + _rasterUs.last;
+    final b = _lastBuildUs / 1000;
+    final raster = _lastRasterUs / 1000;
+    final last = _lastBuildUs + _lastRasterUs;
     final fps = last <= 0 ? 0.0 : (1e6 / last).clamp(0, 240);
     _hud.value = HudData(
-      scenarioTitle: '${_scenario.pr}  ${_scenario.title}',
+      scenarioTitle: _grid
+          ? 'all scenarios (visual comparison)'
+          : '${_scenario.pr}  ${_scenario.title}',
       phase: phase,
       buildMs: b,
       rasterMs: raster,
@@ -403,7 +450,7 @@ class _BenchHomeState extends State<_BenchHome>
         _scenarioIndex++;
         _mapWidget = _composeMap(_scenario);
       });
-      _resetCameraForScenario();
+      _resetCameras();
       _warming = true;
       _phaseStart = elapsed;
     } else {
@@ -424,12 +471,21 @@ class _BenchHomeState extends State<_BenchHome>
     _phaseStart = _lastElapsed;
   }
 
+  void _setGrid(bool on) {
+    setState(() {
+      _grid = on;
+      if (on) _ensureGrid();
+    });
+    _resetCameras();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final body = _grid ? _buildGallery() : _buildSingle();
     return Scaffold(
       body: Stack(
         children: [
-          Positioned.fill(child: _mapWidget),
+          Positioned.fill(child: body),
           Positioned(
             left: 8,
             top: 8,
@@ -437,8 +493,9 @@ class _BenchHomeState extends State<_BenchHome>
               hud: _hud,
               label: _label,
               isAuto: _mode == 'auto',
-              onRun: _startManualRun,
-              onNext: _mode == 'auto'
+              grid: _grid,
+              onRun: _grid ? null : _startManualRun,
+              onNext: (_mode == 'auto' || _grid)
                   ? null
                   : () {
                       setState(() {
@@ -446,8 +503,72 @@ class _BenchHomeState extends State<_BenchHome>
                             (_scenarioIndex + 1) % _scenarios.length;
                         _mapWidget = _composeMap(_scenario);
                       });
-                      _resetCameraForScenario();
+                      _resetCameras();
                     },
+              onToggleGrid:
+                  _mode == 'auto' ? null : () => _setGrid(!_grid),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSingle() => _mapWidget;
+
+  Widget _buildGallery() {
+    // A responsive row/wrap of every scenario, each a live panning map with a
+    // caption. Panels are stable instances (see _gridPanels) so they are not
+    // rebuilt when the HUD ticks.
+    return LayoutBuilder(
+      builder: (context, c) {
+        final wide = c.maxWidth >= c.maxHeight;
+        final children = [
+          for (var i = 0; i < _scenarios.length; i++)
+            Expanded(
+              child: _GalleryPanel(
+                scenario: _scenarios[i],
+                map: _gridPanels![i],
+              ),
+            ),
+        ];
+        return wide
+            ? Row(children: children)
+            : Column(children: children);
+      },
+    );
+  }
+}
+
+class _GalleryPanel extends StatelessWidget {
+  const _GalleryPanel({required this.scenario, required this.map});
+  final Scenario scenario;
+  final Widget map;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.black26),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(child: map),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: ColoredBox(
+              color: Colors.black.withValues(alpha: 0.6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Text(
+                  '${scenario.pr}  ${scenario.title}',
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ),
           ),
         ],
@@ -461,14 +582,18 @@ class _Hud extends StatelessWidget {
     required this.hud,
     required this.label,
     required this.isAuto,
+    required this.grid,
     required this.onRun,
     required this.onNext,
+    required this.onToggleGrid,
   });
   final ValueNotifier<HudData> hud;
   final String label;
   final bool isAuto;
-  final VoidCallback onRun;
+  final bool grid;
+  final VoidCallback? onRun;
   final VoidCallback? onNext;
+  final VoidCallback? onToggleGrid;
 
   @override
   Widget build(BuildContext context) {
@@ -499,17 +624,23 @@ class _Hud extends StatelessWidget {
                 Text('~fps  : ${d.fps.toStringAsFixed(0)}', style: style),
                 if (!isAuto) ...[
                   const SizedBox(height: 8),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      FilledButton(
-                        onPressed: onRun,
-                        child: const Text('Measure'),
-                      ),
-                      const SizedBox(width: 8),
+                      if (!grid)
+                        FilledButton(
+                          onPressed: onRun,
+                          child: const Text('Measure'),
+                        ),
+                      if (!grid)
+                        OutlinedButton(
+                          onPressed: onNext,
+                          child: const Text('Next scenario'),
+                        ),
                       OutlinedButton(
-                        onPressed: onNext,
-                        child: const Text('Next scenario'),
+                        onPressed: onToggleGrid,
+                        child: Text(grid ? 'Single view' : 'Side-by-side'),
                       ),
                     ],
                   ),
